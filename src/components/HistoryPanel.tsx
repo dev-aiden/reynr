@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { UndoneNote } from "./UndoneNote";
 import { CheckpointList, turnTitle } from "./CheckpointList";
 import type { CheckpointCompare } from "../lib/fileTabs";
 import type { Project } from "../lib/projects";
@@ -6,12 +7,14 @@ import { displayCheckpointLabel } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import {
   createGitCheckpoint,
+  getCheckpointChanges,
   listGitCheckpoints,
   restoreGitCheckpoint,
   revertGitFile,
   undoGitTurn,
   type GitCheckpoint,
 } from "../lib/tauri";
+import { noteBroughtBack, noteUndone, useUndone } from "../lib/undone";
 import type { GitStatusApi } from "../lib/useGitStatus";
 
 export interface HistoryPanelProps {
@@ -27,6 +30,9 @@ export interface HistoryPanelProps {
   onOpen: (path: string, checkpoint: CheckpointCompare) => void;
   onSaved: (cp: GitCheckpoint) => void;
   onNotice: (title: string, body: string) => void;
+  /** Agents that can still be told about an undo. */
+  agents: string[];
+  onWritten: (sessionId: string) => void;
 }
 
 /** What agents changed and the checkpoints the user saved, newest first. */
@@ -41,6 +47,8 @@ export function HistoryPanel({
   onOpen,
   onSaved,
   onNotice,
+  agents,
+  onWritten,
 }: HistoryPanelProps) {
   const isKo = lang === "ko";
   const root = project.path;
@@ -52,6 +60,8 @@ export function HistoryPanel({
   const [error, setError] = useState<string | null>(null);
   const rootRef = useRef(root);
   rootRef.current = root;
+
+  const untold = useUndone().filter((u) => agents.includes(u.sessionId) && entries?.some((e) => e.ref_name === u.refName));
 
   const load = useCallback(async () => {
     const list = await listGitCheckpoints(root).catch(() => null);
@@ -89,6 +99,14 @@ export function HistoryPanel({
         return;
       }
       const again = cp.turn?.kind === "undo";
+      if (cp.turn && !again && result.undone > 0) {
+        const paths = (await getCheckpointChanges(root, cp.ref_name, false).catch(() => []))
+          .map((f) => f.path)
+          .filter((p) => !result.conflicts.includes(p));
+        noteUndone({ refName: cp.ref_name, sessionId: cp.turn.session ?? "", paths, reverse: result.ref_name });
+      } else if (again) {
+        noteBroughtBack(cp.ref_name);
+      }
       onNotice(
         result.undone === 0
           ? isKo
@@ -157,6 +175,12 @@ export function HistoryPanel({
       {error && (
         <p className="mx-2.5 mt-2 px-2.5 py-2 rounded-lg bg-rose-950/50 text-xs text-rose-300 leading-relaxed">{error}</p>
       )}
+
+      {untold.slice(-1).map((u) => (
+        <div key={u.refName} className="mt-2">
+          <UndoneNote lang={lang} undone={u} onWritten={() => onWritten(u.sessionId)} />
+        </div>
+      ))}
 
       <CheckpointList
         key={root}

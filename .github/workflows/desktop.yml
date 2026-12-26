@@ -29,6 +29,24 @@ jobs:
       - name: Typecheck and build frontend
         run: npm run build
 
+      # WebKit draws the app on macOS, Chromium on Windows.
+      - name: Press through the screens
+        shell: bash
+        env:
+          ENGINE: ${{ matrix.os == 'macos-latest' && 'webkit' || 'chromium' }}
+          PICTURES: ${{ runner.temp }}/screens
+        run: |
+          (mkdir -p e2e/node_modules && cd e2e && npm install --no-save --no-package-lock playwright-core@1.56.0 && npx playwright-core install "$ENGINE")
+          node e2e/screens.mjs "$ENGINE"
+          THEME=light PICTURES="$PICTURES/light" node e2e/screens.mjs "$ENGINE"
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: screens-${{ matrix.os }}
+          path: ${{ runner.temp }}/screens
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Run Rust unit tests
         run: cargo test --manifest-path src-tauri/Cargo.toml
 

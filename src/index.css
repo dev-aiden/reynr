@@ -214,6 +214,15 @@ button:disabled {
  * Popups. No blur behind and no transform: macOS then draws the text at a lower resolution,
  * which leaves it smeared.
  */
+/* The buttons of a dialog are where notices are otherwise. */
+body:has(.reynr-overlay) .reynr-notices {
+  top: auto;
+  bottom: 0.75rem;
+  right: auto;
+  width: 17rem;
+  padding-inline: 0.75rem;
+}
+
 .reynr-overlay {
   background: rgb(0 0 0 / 0.6);
   animation: reynr-fade 0.14s ease-out;
@@ -320,6 +329,16 @@ button:disabled {
 .reynr-menu kbd {
   flex-shrink: 0;
   font: inherit;
+  font-size: 12px;
+  color: var(--color-zinc-400);
+}
+
+.reynr-menu-title {
+  padding: 4px 10px 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
   font-size: 12px;
   color: var(--color-zinc-400);
 }
@@ -476,6 +495,9 @@ input[type="checkbox"] {
   background: var(--color-zinc-900);
   opacity: 0.75;
   transition: opacity 0.15s;
+}
+[data-pin-open] ~ * .reynr-chat-jump {
+  visibility: hidden;
 }
 .reynr-chat-jump:is(:hover, :focus-within) {
   opacity: 1;
@@ -653,6 +675,19 @@ html[data-theme="light"] .reynr-segment button[aria-pressed="true"] {
   text-decoration-color: currentColor;
 }
 
+.reynr-prose a.reynr-place:has(code) {
+  text-decoration: none;
+}
+.reynr-prose .reynr-place code {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, currentColor 35%, transparent);
+  text-underline-offset: 3px;
+}
+.reynr-prose .reynr-place:hover code {
+  text-decoration-color: currentColor;
+}
+
+.reynr-prose kbd,
 .reynr-prose :not(pre) > code {
   padding: 0.15em 0.4em;
   border-radius: 5px;
@@ -756,6 +791,17 @@ html[data-theme="light"] .reynr-segment button[aria-pressed="true"] {
   padding: 8px 13px;
   text-align: left;
   vertical-align: top;
+  /* With "anywhere" a column may shrink to one letter, and "18" is written on two lines. */
+  overflow-wrap: break-word;
+}
+
+/* Long paths and addresses may still break, so that they don't push the other columns out. */
+.reynr-prose :is(th, td) :is(code, a) {
+  overflow-wrap: anywhere;
+}
+
+.reynr-prose td:has(code, a) {
+  min-width: 6em;
 }
 
 .reynr-prose th {
@@ -900,6 +946,13 @@ html[data-theme="light"] .reynr-segment button[aria-pressed="true"] {
   font-size: 13px;
   font-weight: 500;
   pointer-events: none;
+}
+
+/* See lib/noSelect.ts. */
+.reynr-dragging,
+.reynr-dragging * {
+  -webkit-user-select: none !important;
+  user-select: none !important;
 }
 
 .reynr-drag-ghost {

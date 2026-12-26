@@ -1,5 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
-import { movedConversation } from "./knownConversations";
+import { movedConversation, saveLastConversation, lastConversation } from "./knownConversations";
 import { readEarlierReplies, readReplies, type AgentStatus, type Replies } from "./tauri";
 import { terminalText, type ReplyCli } from "./terminalText";
 import { withEarlierTurns, withKnownTurns } from "./turns";
@@ -17,7 +17,7 @@ const listeners = new Set<() => void>();
 
 function entryOf(sessionId: string): Entry {
   let entry = entries.get(sessionId);
-  if (!entry) entries.set(sessionId, (entry = { data: undefined, known: movedConversation(sessionId), busy: false, readAt: 0 }));
+  if (!entry) entries.set(sessionId, (entry = { data: undefined, known: lastConversation(sessionId) ?? movedConversation(sessionId), busy: false, readAt: 0 }));
   return entry;
 }
 
@@ -27,8 +27,11 @@ async function read(sessionId: string, cli: ReplyCli, cwd: string, quick: boolea
   entry.busy = true;
   let next: Replies | null | undefined;
   try {
-    const found = await readReplies(sessionId, cli, cwd, terminalText(sessionId), entry.known, quick);
+    // Nothing was said yet under the id the CLI gives now, so what it came with may still be the one.
+    const known = entry.data?.turns.length === 0 ? (movedConversation(sessionId) ?? entry.known) : entry.known;
+    const found = await readReplies(sessionId, cli, cwd, terminalText(sessionId), known, quick);
     next = withKnownTurns(entry.data, found);
+    if (next?.turns.length && next.id !== lastConversation(sessionId)) saveLastConversation(sessionId, next.id);
     entry.known = next?.id ?? entry.known;
   } catch {
     next = entry.data ?? null;
@@ -53,6 +56,17 @@ export async function readEarlier(sessionId: string, cli: ReplyCli, cwd: string)
   if (!page || now?.id !== shown.id || now.turns[0]?.from !== shown.turns[0].from) return;
   entry.data = withEarlierTurns(now, page);
   listeners.forEach((notify) => notify());
+}
+
+/** Reads earlier pages until the turn at `from` is shown. */
+export async function readEarlierUntil(sessionId: string, cli: ReplyCli, cwd: string, from: number) {
+  for (;;) {
+    const shown = entryOf(sessionId).data;
+    const first = shown?.turns[0];
+    if (!shown?.more || !first || first.from <= from) return;
+    await readEarlier(sessionId, cli, cwd);
+    if (entryOf(sessionId).data?.turns[0]?.from === first.from) return;
+  }
 }
 
 export function forgetConversation(sessionId: string) {

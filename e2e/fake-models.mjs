@@ -9,7 +9,9 @@ const text = (c) =>
     ? c
     : (c ?? []).filter((x) => ["text", "input_text"].includes(x?.type)).map((x) => x.text).join(" ");
 const strip = (t) => t.replace(/<(system-reminder|current_datetime|environment_context)>[\s\S]*?<\/\1>/g, "").trim();
-const reply = (t) => `ANSWER<${strip(t).split(/\s+/).join(" ").slice(-70)}>`;
+// Claude Code also asks for the user's next message, to show it faintly in its box.
+export const SUGGESTED = "run the tests and commit";
+const reply = (t) => (/SUGGESTION MODE/.test(t) ? SUGGESTED : `ANSWER<${strip(t).split(/\s+/).join(" ").slice(-70)}>`);
 const wanted = (t) => [...t.matchAll(/RUN:(.*?);;/g)].pop()?.[1];
 
 function responses(r) {

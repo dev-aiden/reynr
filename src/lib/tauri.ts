@@ -1,3 +1,4 @@
+import { Channel } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
@@ -9,8 +10,11 @@ import {
 import { openUrl, revealItemInDir } from "@tauri-apps/plugin-opener";
 import { backendMessage, invoke } from "./backend";
 import { tr } from "./i18n";
+import type { ReportInfo } from "./problemReport";
 import { loadSettings, type UiLanguage } from "./settings";
-import { asPaste, listIsOpen, terminalText } from "./terminalText";
+import type { CliId } from "./clis";
+import { startScreen } from "./startScreen";
+import { asPaste, boxIsEmpty, listIsOpen, screenLines, terminalText } from "./terminalText";
 import { noteInput } from "./workGuess";
 
 export type AgentStatus = "working" | "blocked" | "done" | "idle";
@@ -41,7 +45,31 @@ export interface GitStatusSummary {
   is_repo: boolean;
   branch: string | null;
   files: ChangedFile[];
+  /** Not sent by older versions. */
+  large?: LargeFile[];
 }
+
+export interface LargeFile {
+  path: string;
+  bytes: number;
+  /** Git does not follow it yet, so `.gitignore` can leave it out. */
+  untracked: boolean;
+}
+
+export const ignoreGitFile = (projectDir: string, filePath: string): Promise<void> =>
+  invoke("git_ignore_file", { projectDir, filePath });
+
+/** Whether this build can replace itself. Otherwise the download page is opened. */
+export const canUpdate = (): Promise<boolean> => (isTauriRuntime() ? invoke<boolean>("can_update") : Promise.resolve(false));
+
+/** Ends with the app starting again, so it only returns when that did not happen. */
+export async function installUpdate(onProgress: (received: number, total: number) => void): Promise<void> {
+  const channel = new Channel<{ received: number; total: number }>();
+  channel.onmessage = (p) => onProgress(p.received, p.total);
+  await invoke("install_update", { onProgress: channel });
+}
+
+export const reportInfo = (): Promise<ReportInfo> => invoke<ReportInfo>("report_info");
 
 export interface GitCheckpoint {
   id: string;
@@ -412,8 +440,13 @@ export async function spawnSession(args: {
   usage?: boolean;
 }): Promise<void> {
   if (!isTauriRuntime()) return;
+  startedAt.set(args.sessionId, Date.now());
   return invoke("spawn_session", args);
 }
+
+const startedAt = new Map<string, number>();
+/** Whether its CLI may still be starting, also one that goes on with an earlier conversation. */
+export const mayBeStarting = (sessionId: string): boolean => Date.now() - (startedAt.get(sessionId) ?? 0) < 30_000;
 
 export async function attachSession(sessionId: string): Promise<AttachedSession | null> {
   if (!isTauriRuntime()) return null;
@@ -473,13 +506,16 @@ export async function submitFirstPrompt(sessionId: string, prompt: string): Prom
   }
 }
 
+/** Sessions whose last message was a command of the CLI, such as /model. */
+const commanded = new Set<string>();
+
 /** Type a question into an agent when its input box is free; otherwise the error says why not. */
 export async function promptSession(
   sessionId: string,
   text: string,
   lang: UiLanguage,
   /** `afterDraft` sends it together with unsent text in the terminal. */
-  { guide = false, afterDraft = false } = {}
+  { guide = false, afterDraft = false, cli }: { guide?: boolean; afterDraft?: boolean; cli?: CliId } = {}
 ): Promise<void> {
   if (!isTauriRuntime()) return;
   if (listIsOpen(terminalText(sessionId))) {
@@ -489,12 +525,30 @@ export async function promptSession(
       "A list or settings page is open in the terminal. Choose there or close it with Esc, then send."
     );
   }
+  // The daemon only counts keys, and one key can delete a word or a picture. The box itself is certain.
+  const empty = cli !== undefined && boxIsEmpty(sessionId, cli);
   try {
-    await invoke("prompt_session", { sessionId, text, guide, afterDraft });
+    await invoke("prompt_session", { sessionId, text, guide, afterDraft: afterDraft || empty });
   } catch (err) {
-    throw withOldDaemon(lang, err);
+    // Before the first message it looks for the word "trust" in all that was written so far, also in a
+    // question that was answered.
+    // After a command that starts no work, such as /model, it waits ten seconds for the work to start.
+    const mistaken = ["reynr:prompt-question", ...(commanded.has(sessionId) ? ["reynr:prompt-busy"] : [])].map((code) => backendMessage(lang, code));
+    if (!mistaken.includes(String(err)) || !empty || !cli || startScreen(screenLines(sessionId), cli) !== "ready") {
+      throw withOldDaemon(lang, err);
+    }
+    await writeSession(sessionId, asPaste(sessionId, text));
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    await writeSession(sessionId, "\r");
+    return noteCommand(sessionId, text);
   }
   noteInput(sessionId, "\r");
+  noteCommand(sessionId, text);
+}
+
+function noteCommand(sessionId: string, text: string): void {
+  if (text.startsWith("/")) commanded.add(sessionId);
+  else commanded.delete(sessionId);
 }
 
 /** A daemon left running by an older version does not know newer requests. */
@@ -590,6 +644,8 @@ export interface ReplyTurn {
   helpers: Helper[];
   /** Where it begins in the file. Without a prompt it began before that. */
   from: number;
+  /** The next message came before the agent had finished its answer. */
+  cut?: boolean;
 }
 
 export interface Replies {
@@ -625,6 +681,20 @@ export async function openExternalUrl(url: string): Promise<void> {
     return;
   }
   await openUrl(url);
+}
+
+/** A path that is on the disk. */
+export interface FoundPlace {
+  path: string;
+  /** From the project folder, with "/", when it is in there. */
+  inside: string | null;
+  is_dir: boolean;
+}
+
+/** Which of the paths named in a text exist, seen from `dir`. Null for the others. */
+export async function findPlaces(dir: string, paths: string[]): Promise<(FoundPlace | null)[]> {
+  if (!isTauriRuntime()) return paths.map(() => null);
+  return invoke<(FoundPlace | null)[]>("find_places", { dir, paths });
 }
 
 /** Show a file or folder in Finder or File Explorer. */

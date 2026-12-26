@@ -39,6 +39,10 @@ export function recordOf(list: GitCheckpoint[], cli: ReplyCli, turn: ReplyTurn, 
   return near.length === 1 ? near[0] : null;
 }
 
+/** Shown at once when the chat is opened again, which keeps its place, and then read again. */
+const known = new Map<string, TurnDiff>();
+const MAX_KNOWN = 500;
+
 /** Lines changed by a finished turn, from the history Reynr keeps in git. */
 export function useTurnDiff(
   cwd: string,
@@ -48,10 +52,11 @@ export function useTurnDiff(
   sessionId?: string,
   nextAt?: string | null
 ): TurnDiff | null {
-  const [diff, setDiff] = useState<TurnDiff | null>(null);
   const { at, ended } = turn;
+  const key = JSON.stringify([cwd, cli, at, ended, sessionId, nextAt]);
+  const [diff, setDiff] = useState<TurnDiff | null>(() => (finished && known.get(key)) || null);
   useEffect(() => {
-    setDiff(null);
+    setDiff((finished && known.get(key)) || null);
     if (!finished || !at) return;
     let stale = false;
     const load = async () => {
@@ -59,12 +64,15 @@ export function useTurnDiff(
       if (!record || stale) return;
       const files = await getCheckpointChanges(cwd, record.ref_name, false).catch(() => []);
       if (stale || files.length === 0) return;
-      setDiff({
+      const next = {
         record,
         files,
         additions: files.reduce((n, f) => n + f.additions, 0),
         deletions: files.reduce((n, f) => n + f.deletions, 0),
-      });
+      };
+      if (known.size >= MAX_KNOWN) known.clear();
+      known.set(key, next);
+      setDiff(next);
     };
     void load();
     // The record is saved a moment after the agent reports that it is done.
@@ -73,6 +81,6 @@ export function useTurnDiff(
       stale = true;
       clearTimeout(again);
     };
-  }, [cwd, cli, at, ended, finished, sessionId, nextAt]);
+  }, [cwd, cli, at, ended, finished, sessionId, nextAt, key]);
   return diff;
 }

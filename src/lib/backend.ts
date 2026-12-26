@@ -1,4 +1,5 @@
 import { invoke as tauriInvoke, type InvokeArgs } from "@tauri-apps/api/core";
+import { noteError } from "./problemReport";
 import { loadSettings, type UiLanguage } from "./settings";
 
 /**
@@ -21,6 +22,11 @@ export const BACKEND_MESSAGES: Record<string, Record<UiLanguage, string>> = {
   "file-too-large-to-save": { ko: "파일이 너무 커서 저장할 수 없습니다.", en: "The file is too large to save." },
   "file-write-failed": { ko: "파일 저장 실패", en: "Could not save the file" },
   "folder-read-failed": { ko: "폴더 읽기 실패", en: "Could not read the folder" },
+  "ignore-failed": { ko: ".gitignore에 넣지 못했습니다", en: "Could not add it to .gitignore" },
+  "ignore-tracked": {
+    ko: "이미 커밋된 파일이라 .gitignore로 뺄 수 없습니다.",
+    en: "Git already follows this file, so .gitignore can't leave it out.",
+  },
   "image-too-large": { ko: "20MB가 넘는 그림은 보여 주지 않습니다.", en: "Images over 20 MB are not shown." },
   "merge-backup-failed": { ko: "백업하지 못해 병합하지 않았습니다", en: "Not merged, because the backup failed" },
   "merge-conflict": {
@@ -69,6 +75,8 @@ export const BACKEND_MESSAGES: Record<string, Record<UiLanguage, string>> = {
     ko: "이 작업만 되돌리려면 Git 2.38 이상이 필요합니다",
     en: "Undoing just this task needs Git 2.38 or later",
   },
+  "update-failed": { ko: "업데이트하지 못했습니다", en: "Could not update" },
+  "update-not-available": { ko: "앱 안에서 받을 수 있는 새 버전이 없습니다.", en: "There is no new version to get from inside the app." },
   "worktree-in-use": {
     ko: "다른 프로그램이 사용 중이라 폴더를 지우지 못했습니다",
     en: "Could not delete the folder, because another program is using it",
@@ -97,6 +105,7 @@ export async function invoke<T>(command: string, args?: InvokeArgs): Promise<T> 
   try {
     return await tauriInvoke<T>(command, args);
   } catch (err) {
+    noteError(`${command}: ${err}`);
     throw typeof err === "string" ? backendMessage(loadSettings().language, err) : err;
   }
 }

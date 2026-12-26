@@ -3,7 +3,9 @@ import { SessionKindIcon } from "./Icons";
 import type { UiLanguage } from "../lib/settings";
 import { currentUsage, readUsage, untilReset, windowName, type CliUsage } from "../lib/usage";
 
-const REFRESH_MS = 60_000;
+const REFRESH_MS = 15_000;
+/** Claude Code reports a moment after it has answered. */
+const SETTLE_MS = 2_000;
 const HIGH = 80;
 
 /** How much of each subscription is used, as the CLIs last reported it. */
@@ -25,9 +27,11 @@ export function UsageMeter({ lang, refresh }: { lang: UiLanguage; refresh: numbe
         .catch(() => {});
     };
     load();
+    const settled = setTimeout(load, SETTLE_MS);
     const timer = setInterval(load, REFRESH_MS);
     return () => {
       cancelled = true;
+      clearTimeout(settled);
       clearInterval(timer);
     };
   }, [refresh]);

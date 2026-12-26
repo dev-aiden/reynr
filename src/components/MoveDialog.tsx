@@ -3,7 +3,7 @@ import { LineIcon } from "./Icons";
 import { AGENT_CLIS } from "../lib/clis";
 import { tr } from "../lib/i18n";
 import type { Project } from "../lib/projects";
-import { shownConversations } from "../lib/renew";
+import { shownConversation } from "../lib/renew";
 import type { TerminalSession } from "../lib/sessions";
 import type { UiLanguage } from "../lib/settings";
 import { taskName } from "../lib/taskNames";
@@ -14,16 +14,20 @@ export interface MoveDialogProps {
   lang: UiLanguage;
   session: TerminalSession;
   projects: Project[];
+  /** The one it was dropped on. */
+  into?: string;
   /** Asks for a folder and adds it to the projects. Returns null when none was chosen. */
   onAddProject: () => Promise<string | null>;
   /** `conversation` is undefined when it can't be told which one the task shows. */
   onMove: (projectId: string, conversation: string | undefined) => Promise<void>;
   onClose: () => void;
+  /** Just started, and nothing was asked yet: there is no conversation to take along. */
+  fresh: boolean;
 }
 
 /** Take a quick question to a project, with its conversation. */
-export function MoveDialog({ lang, session, projects, onAddProject, onMove, onClose }: MoveDialogProps) {
-  const [target, setTarget] = useState(projects[0]?.id ?? null);
+export function MoveDialog({ lang, session, projects, into, onAddProject, onMove, onClose, fresh: justStarted }: MoveDialogProps) {
+  const [target, setTarget] = useState(into ?? projects[0]?.id ?? null);
   // Undefined while it is being looked for.
   const [conversation, setConversation] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
@@ -33,9 +37,11 @@ export function MoveDialog({ lang, session, projects, onAddProject, onMove, onCl
   const cli = replyCli(session.command);
   const name = AGENT_CLIS.find((c) => c.id === cli)?.name;
 
+  // What the CLI says comes first: /resume can have opened a conversation in a task that did no work.
+  const fresh = conversation === "none" || (justStarted && conversation === null);
   useEffect(() => {
     let cancelled = false;
-    void shownConversations([session]).then((found) => !cancelled && setConversation(found.get(session.id) ?? null));
+    void shownConversation(session).then((found) => !cancelled && setConversation(found));
     return () => {
       cancelled = true;
     };
@@ -46,7 +52,7 @@ export function MoveDialog({ lang, session, projects, onAddProject, onMove, onCl
     setBusy(true);
     setError(null);
     try {
-      await onMove(target, conversation ?? undefined);
+      await onMove(target, fresh ? undefined : (conversation ?? undefined));
       onClose();
     } catch (err) {
       setError(String(err));
@@ -55,14 +61,16 @@ export function MoveDialog({ lang, session, projects, onAddProject, onMove, onCl
   };
 
   /** Never let it look like the usual move when the conversation stays behind. */
-  const lost = cli !== null && conversation === null;
+  const lost = cli !== null && !fresh && conversation === null;
   const what = !cli
     ? tr(
         lang,
         "이 터미널을 닫고 프로젝트 폴더에서 새로 엽니다. 실행 중인 프로그램은 종료됩니다.",
         "Closes this terminal and opens a new one in the project folder. A program running in it ends."
       )
-    : lost
+    : fresh
+      ? tr(lang, `${name}를 프로젝트 폴더에서 다시 엽니다.`, `Opens ${name} again in the project folder.`)
+      : lost
       ? tr(
           lang,
           `지금 대화를 찾지 못해 함께 옮길 수 없습니다. 계속하면 이 작업을 닫고 프로젝트에서 새 대화를 시작합니다.`,

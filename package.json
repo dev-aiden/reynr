@@ -1,6 +1,6 @@
 {
   "name": "reynr",
-  "version": "0.10.2",
+  "version": "0.10.3",
   "private": true,
   "type": "module",
   "description": "A lightweight, friendly terminal workspace for running AI coding CLIs side by side without an IDE.",

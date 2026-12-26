@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseOption, readQuestion, type CliQuestion } from "../cliQuestion";
+import { answerInWords, chooseOption, readQuestion, sameQuestion, type CliQuestion } from "../cliQuestion";
 import type { ReplyCli } from "../terminalText";
 // Screens of the real CLIs.
 import screens from "./screens/questions.json";
@@ -90,5 +90,78 @@ describe("choosing", () => {
     expect(await run(2, (_, now) => now)).toEqual({ sent: false, keys: ["down"] });
     expect(await run(2, (k, now) => ({ ...moves(k, now), subject: "rm -rf /" }))).toEqual({ sent: false, keys: ["down"] });
     expect(await run(2, () => null)).toEqual({ sent: false, keys: ["down"] });
+  });
+});
+
+describe("choices the agent offers", () => {
+  it("reads one choice with its explanations", () => {
+    const q = read("claude-choice")!;
+    expect(q.ask).toMatch(/^Downloads 폴더에 .* h2 데이터베이스 폴더, .* 길게 설명할까요\?$/);
+    expect(q.options).toEqual(["최근 파일만 (Recommended)", "최상위 파일 전체", "부동산·인테리어 자료", "다른 폴더", "Type something else"]);
+    expect(q.choice!.notes[0]).toMatch(/^최근 한 달 .* 이어서 읽습니다$/);
+    expect(q.choice).toMatchObject({ checked: null, other: 4, review: false });
+    expect(q.current).toBe(0);
+    expect(read("claude-next")!.ask).toBe("크기는요?");
+    // Written in the terminal meanwhile: still the same question.
+    expect(read("claude-choice-typed")).toMatchObject({ current: 4, options: expect.arrayContaining(["초록색으로 해 줘"]) });
+    expect(sameQuestion(q, read("claude-choice-typed"))).toBe(true);
+  });
+
+  it("reads several choices, and the answers before they are sent", () => {
+    expect(read("claude-many")!.choice).toMatchObject({ checked: [false, false, false, false, null], other: 3 });
+    expect(read("claude-many-submit")).toMatchObject({ current: 4, choice: { checked: [false, false, false, true, null] } });
+    expect(read("claude-review")).toMatchObject({ subject: "색: 빨강\n크기: 작게", options: ["Submit answers", "Cancel"], choice: { other: -1, review: true } });
+  });
+
+  it("reads keys that take two lines, and leaves what it cannot see whole to the terminal", () => {
+    expect(read("claude-choice", (s) => s.replace(" · esc to cancel", " ·\n  esc to cancel"))).not.toBeNull();
+    expect(read("claude-choice", (s) => s.replace("    3. 부동산", "    ↓ 부동산"))).toBeNull();
+    expect(read("claude-choice", (s) => s.replace("    2. 최상위 파일 전체\n", ""))).toBeNull();
+    expect(read("claude-choice", (s) => `${s}\n\n⏺ Done`)).toBeNull();
+    expect(read("claude-many", (s) => s.replace("       Submit\n", ""))).toBeNull();
+  });
+
+  const terminal = (name: keyof typeof screens, broken = false) => {
+    const q = structuredClone(read(name)!);
+    const keys: string[] = [];
+    return {
+      keys,
+      read: () => structuredClone(q),
+      press: async (key: string) => {
+        keys.push(key);
+        if (key === "down") q.current++;
+        if (key === "up") q.current--;
+      },
+      type: async (text: string) => {
+        keys.push(text);
+        q.options[q.current] = broken ? "something" : text;
+      },
+    };
+  };
+  const now = async () => {};
+
+  it("chooses with Enter, or Space where several may be chosen", async () => {
+    const one = terminal("claude-choice");
+    expect(await chooseOption(read("claude-choice")!, 2, one, now)).toBe(true);
+    expect(one.keys).toEqual(["down", "down", "enter"]);
+    const many = terminal("claude-many");
+    expect(await chooseOption(read("claude-many")!, 1, many, now)).toBe(true);
+    expect(await chooseOption(read("claude-many")!, 4, many, now)).toBe(true);
+    expect(many.keys).toEqual(["down", "space", "down", "down", "down", "enter"]);
+    // A space would become part of the user's own words.
+    expect(await chooseOption(read("claude-many")!, 3, terminal("claude-many"), now)).toBe(false);
+  });
+
+  it("answers in the user's own words only when the terminal shows them", async () => {
+    const one = terminal("claude-choice");
+    expect(await answerInWords(read("claude-choice")!, " 초록\n색 ", one, now)).toBe(true);
+    expect(one.keys).toEqual(["down", "down", "down", "down", "초록 색", "enter"]);
+    const many = terminal("claude-many");
+    expect(await answerInWords(read("claude-many")!, "빌드도", many, now)).toBe(true);
+    expect(many.keys.at(-1)).toBe("빌드도");
+    const broken = terminal("claude-choice", true);
+    expect(await answerInWords(read("claude-choice")!, "초록", broken, now)).toBe(false);
+    expect(broken.keys).not.toContain("enter");
+    expect(await answerInWords(read("claude-choice-typed")!, "초록", terminal("claude-choice-typed"), now)).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { PrChecksRow } from "./PrChecksRow";
 import { useEffect, useRef, useState } from "react";
 import { CheckRow } from "./CheckRow";
+import { LargeFiles } from "./LargeFiles";
 import { LineIcon } from "./Icons";
 import type { CheckConfig, CheckState } from "../lib/checks";
 import type { Project } from "../lib/projects";
@@ -255,6 +256,7 @@ export function GitSafetyPanel({
         </div>
       ) : (
         <div className="flex-1 flex flex-col min-h-0">
+          {git.path && <LargeFiles key={git.path} lang={lang} root={git.path} files={git.large} onChanged={() => void git.refresh()} />}
           {/* Changed files list */}
           {reviewable.length > 0 && (
             <div className="shrink-0 h-9 pl-3.5 pr-2 flex items-center gap-2 text-xs text-zinc-400">

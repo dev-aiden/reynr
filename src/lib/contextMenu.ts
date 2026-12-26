@@ -9,6 +9,8 @@ export interface OpenMenu {
   x: number;
   y: number;
   entries: MenuEntry[];
+  /** What the rows are about, when that is not plain from where the menu opened. */
+  title?: string;
 }
 
 let menu: OpenMenu | null = null;
@@ -25,9 +27,9 @@ export function tidyMenu(entries: MenuEntry[]): MenuEntry[] {
 
 export const closeMenu = () => set(null);
 
-export function openMenuAt(x: number, y: number, entries: MenuEntry[]): void {
+export function openMenuAt(x: number, y: number, entries: MenuEntry[], title?: string): void {
   const tidy = tidyMenu(entries);
-  if (tidy.length > 0) set({ x, y, entries: tidy });
+  if (tidy.length > 0) set({ x, y, entries: tidy, title });
 }
 
 /** Under a button. */

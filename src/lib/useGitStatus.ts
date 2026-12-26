@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { getGitStatus, type ChangedFile } from "./tauri";
+import { getGitStatus, type ChangedFile, type LargeFile } from "./tauri";
 
 const POLL_MS = 5000;
 
@@ -8,10 +8,11 @@ export interface GitStatusState {
   path: string | null;
   isRepo: boolean;
   files: ChangedFile[];
+  large: LargeFile[];
   error: string | null;
 }
 
-const EMPTY: GitStatusState = { path: null, isRepo: true, files: [], error: null };
+const EMPTY: GitStatusState = { path: null, isRepo: true, files: [], large: [], error: null };
 
 /** Changed files of a folder, kept current whichever panel is open. */
 export function useGitStatus(
@@ -41,7 +42,7 @@ export function useGitStatus(
         let next: GitStatusState;
         try {
           const summary = await getGitStatus(target);
-          next = { path: target, isRepo: summary.is_repo, files: summary.files, error: null };
+          next = { path: target, isRepo: summary.is_repo, files: summary.files, large: summary.large ?? [], error: null };
           if (pathRef.current === target) onRepoRef.current(target, summary.is_repo, summary.branch);
         } catch (err) {
           next = { ...EMPTY, error: String(err) };

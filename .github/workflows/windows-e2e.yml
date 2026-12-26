@@ -1,7 +1,12 @@
 name: Windows E2E
 
 # Installs Reynr on a real Windows computer and uses it with the real CLIs (e2e/windows.mjs).
+# Also once a day with the newest CLIs: a new version of one can change how it reports its status or
+# keeps conversations, and this should be known before users notice. GitHub mails a failure to the
+# person who last changed the schedule.
 on:
+  schedule:
+    - cron: "17 21 * * *"
   pull_request:
   workflow_dispatch:
 
@@ -54,7 +59,7 @@ jobs:
         run: |
           npm install -g @anthropic-ai/claude-code @openai/codex @github/copilot
           mkdir -p e2e/node_modules && cd e2e && npm install --no-save --no-package-lock playwright-core@1.56.0
-          claude --version; codex --version; copilot --version
+          { claude --version; codex --version; copilot --version; } | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Install omp
         shell: pwsh
         run: |

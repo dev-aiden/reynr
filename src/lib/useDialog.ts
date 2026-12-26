@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 /**
  * Keyboard behaviour of every popup: it takes the cursor when it opens, so that nothing typed
  * goes to the terminal behind it, Esc closes only the topmost one, and Tab stays inside.
+ * Selecting text past its edge does not close it.
  * Put the returned ref on the overlay.
  */
 export function useDialog(open: boolean, onClose: () => void) {
@@ -38,7 +39,19 @@ export function useDialog(open: boolean, onClose: () => void) {
       }
     };
     window.addEventListener("keydown", onKey);
+    // Selecting text can end outside the dialog. The browser calls that a click on the overlay, which
+    // would close it. Only a click that also began outside does.
+    let from: EventTarget | null = null;
+    const onDown = (e: PointerEvent) => (from = e.target);
+    const onClick = (e: MouseEvent) => {
+      if (e.target === root && from !== null && from !== root) e.stopPropagation();
+      from = null;
+    };
+    root.addEventListener("pointerdown", onDown);
+    root.addEventListener("click", onClick);
     return () => {
+      root.removeEventListener("pointerdown", onDown);
+      root.removeEventListener("click", onClick);
       window.removeEventListener("keydown", onKey);
       // Unless something else has taken the cursor already.
       if (!document.activeElement || document.activeElement === document.body) before?.focus?.();

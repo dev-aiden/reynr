@@ -72,6 +72,9 @@ export function CommandPalette({ open, isKo, items, onClose }: CommandPalettePro
       onClick={onClose}
     >
       <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isKo ? "명령 찾기" : "Commands"}
         className="reynr-dialog w-full max-w-lg"
         onClick={(e) => e.stopPropagation()}
       >

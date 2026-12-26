@@ -270,12 +270,14 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
         e.stopPropagation();
         close();
       }}
-      className={`reynr-activity relative shrink-0 px-2 pb-1.5 text-zinc-300 ${answers && !someAlive ? "invisible" : ""}`}
+      className={`reynr-activity shrink-0 pb-1.5 text-zinc-300 ${answers ? "px-7" : "px-2"} ${answers && !someAlive ? "invisible" : ""}`}
     >
+      {/* As wide as the box to write in, when that is above it. */}
+      <div className={`relative ${answers ? "max-w-[720px] mx-auto" : ""}`}>
       {open !== null && turn && (
         <section
           aria-label={shownHelper?.name ?? tr(lang, "한 일", "Steps")}
-          className="reynr-popover absolute z-20 bottom-full inset-x-2 mb-1 max-h-[min(46vh,420px)] flex flex-col"
+          className="reynr-popover absolute z-20 bottom-full inset-x-0 mb-1 max-h-[min(46vh,420px)] flex flex-col"
         >
           <header className="shrink-0 pl-4 pr-2 pt-2.5 pb-1.5 flex items-center gap-2.5 text-[13px]">
             <span className="font-medium text-zinc-100 truncate">
@@ -356,6 +358,7 @@ export function ActivityStrip({ lang, sessionId, cli, cwd, status, visible, answ
           {canOpen && <ChevronIcon open={open === ""} className="w-2.5 h-2.5 -rotate-90" />}
         </span>
       </button>
+      </div>
     </div>
   );
 }

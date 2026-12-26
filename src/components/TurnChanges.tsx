@@ -2,11 +2,13 @@ import { lazy, Suspense, useState } from "react";
 import { DiffCount } from "./Activity";
 import { turnTitle } from "./CheckpointList";
 import { ChevronIcon, LineIcon } from "./Icons";
+import { UndoneNote } from "./UndoneNote";
 import type { CheckpointCompare } from "../lib/fileTabs";
 import { displaySessionTitle, tr } from "../lib/i18n";
 import type { UiLanguage } from "../lib/settings";
 import { undoGitTurn, type ReplyTurn } from "../lib/tauri";
 import type { ReplyCli } from "../lib/terminalText";
+import { broughtBackBy, noteBroughtBack, noteUndone, useUndone } from "../lib/undone";
 import { useTurnDiff } from "../lib/useTurnDiff";
 
 const InlineDiff = lazy(() => import("./InlineDiff"));
@@ -15,9 +17,6 @@ const InlineDiff = lazy(() => import("./InlineDiff"));
 const SHOWN = 6;
 
 const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
-
-/** Records undone from the chat, with the record that brings each one back. */
-const undone = new Map<string, string>();
 
 /** Under an answer: the files that work changed, and a button that takes back only that work. */
 export function TurnChanges({
@@ -52,10 +51,12 @@ export function TurnChanges({
   const [conflicts, setConflicts] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [, setVersion] = useState(0);
+  const untoldList = useUndone();
   if (!diff?.record.turn) return null;
 
   const { ref_name: refName, turn: info } = diff.record;
-  const reverse = undone.get(refName);
+  const reverse = broughtBackBy(refName);
+  const untold = untoldList.find((u) => u.refName === refName);
   const run = async (skipConflicts: boolean) => {
     setBusy(true);
     setError(null);
@@ -67,8 +68,11 @@ export function TurnChanges({
       }
       setConflicts(null);
       if (result.undone === 0) setError(tr(lang, "되돌릴 내용이 없습니다.", "Nothing to undo."));
-      else if (reverse) undone.delete(refName);
-      else if (result.ref_name) undone.set(refName, result.ref_name);
+      else if (reverse) noteBroughtBack(reverse);
+      else if (result.ref_name) {
+        const paths = diff.files.map((f) => f.path).filter((p) => !result.conflicts.includes(p));
+        noteUndone({ refName, sessionId, paths, reverse: result.ref_name });
+      }
       setVersion((n) => n + 1);
       onChanged();
     } catch (err) {
@@ -115,6 +119,7 @@ export function TurnChanges({
           )}
         </p>
       )}
+      {untold && <UndoneNote lang={lang} undone={untold} />}
       {error && (
         <p role="alert" className="px-4 pb-2 text-xs leading-relaxed text-rose-300">
           {error}

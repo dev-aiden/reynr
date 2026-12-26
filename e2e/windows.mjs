@@ -8,7 +8,7 @@ import net from "node:net";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright-core";
-import { startFakeModels } from "./fake-models.mjs";
+import { startFakeModels, SUGGESTED } from "./fake-models.mjs";
 
 const [installer, older] = process.argv.slice(2);
 const HOME = homedir();
@@ -161,6 +161,11 @@ async function newTask(label, isolated = null) {
   }
   await dialog.locator(".reynr-btn-primary").last().click();
   await until(async () => !(await dialog.count()), 5);
+  // Agents open as a chat. These tests type in the terminal, except the one about the chat.
+  const terminal = page.getByRole("button", { name: "터미널", exact: true }).filter({ visible: true }).last();
+  const asChat = await until(() => page.locator("[data-chat]").filter({ visible: true }).first().isVisible(), 4);
+  if (asChat) await terminal.click();
+  return Boolean(asChat);
 }
 async function show(id) {
   const s = (await sessions()).find((x) => x.session_id === id);
@@ -170,6 +175,8 @@ async function show(id) {
   await until(() => pane(id).isVisible(), 3);
 }
 async function typeIn(id, text) {
+  // New tasks open as a chat, which covers the terminal.
+  if (await pane(id).locator("[data-chat]").isVisible()) await pane(id).getByRole("button", { name: "터미널", exact: true }).click();
   await pane(id).locator(".xterm-screen").click();
   await page.keyboard.type(text, { delay: 8 });
   await sleep(400);
@@ -216,6 +223,7 @@ function prepare() {
   Object.assign(process.env, {
     ANTHROPIC_BASE_URL: `http://127.0.0.1:${MODELS}`,
     ANTHROPIC_API_KEY: key,
+    CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: "true",
     DISABLE_AUTOUPDATER: "1",
     COPILOT_OFFLINE: "true",
     COPILOT_PROVIDER_TYPE: "anthropic",
@@ -285,7 +293,8 @@ async function startAgents() {
     ["copilot", /Copilot/],
     ["omp", /omp/i],
   ]) {
-    await newTask(name);
+    const asChat = await newTask(name);
+    ok(`${cli} opens as a chat`, asChat);
     ids[cli] = (await until(() => session(cli), 10))?.session_id;
     ok(`${cli} starts`, ids[cli]);
   }
@@ -592,6 +601,20 @@ async function main() {
     await card.getByRole("button", { name: "이 작업만 되돌리기" }).click();
     ok("undone from the chat", await until(() => !read("b.txt").includes("from-chat"), 10));
     ok("can be applied again", await until(() => card.getByRole("button", { name: "다시 적용" }).isVisible(), 5));
+    await card.getByRole("button", { name: "에이전트에게 알리기" }).click();
+    ok("a message about the undo is written", await until(async () => (await box.inputValue()).includes("b.txt"), 5), await box.inputValue());
+    await box.press("Enter");
+    ok("the agent is told", await until(() => models().includes("이 파일의 변경을 되돌렸습니다: b.txt"), 12), await pane(claude).innerText());
+    ok("and the note goes away", await until(async () => (await card.getByRole("button", { name: "에이전트에게 알리기" }).count()) === 0, 5));
+    await until(async () => /idle|done/.test(await status(claude)), 15);
+    ok("Claude's suggestion is shown", await until(async () => (await box.getAttribute("placeholder")) === SUGGESTED, 20), [await box.getAttribute("placeholder"), await screen(claude)]);
+    await box.press("Tab");
+    ok("Tab fills it in", (await box.inputValue()) === SUGGESTED, await box.inputValue());
+    await box.press("Enter");
+    // The stand-in model repeats what came before the message too.
+    ok("and it is answered", await until(() => pane(claude).getByText(new RegExp(`ANSWER<.*${SUGGESTED}>`)).last().isVisible(), 15), await pane(claude).innerText());
+    ok("it was sent once", (await pane(claude).locator("article").getByText(SUGGESTED, { exact: true }).count()) === 1, await pane(claude).innerText());
+    await until(async () => /idle|done/.test(await status(claude)), 15);
     await box.fill('RUN:node -e "setTimeout(Object,12000)";; busy');
     await box.press("Enter");
     ok("starts to work", await until(async () => (await status(claude)) === "working", 12));
@@ -614,6 +637,13 @@ async function main() {
       ok(`${how} stops the work from the chat`, await until(async () => /idle|done/.test(await status(claude)), 8), [await status(claude), await screen(claude)]);
       await sleep(1600);
       await box.fill("");
+    }
+    // Their conversation files have no published format, so a new version of a CLI can break this.
+    for (const [name, id] of [["codex", codex], ["copilot", copilot]]) {
+      await show(id);
+      await pane(id).getByRole("button", { name: "채팅", exact: true }).click();
+      ok(`${name} conversation is read`, await until(() => pane(id).getByText(/ANSWER</).first().isVisible(), 12), await pane(id).innerText());
+      await pane(id).getByRole("button", { name: "터미널", exact: true }).click();
     }
     await show(omp);
     await pane(omp).getByRole("button", { name: "채팅", exact: true }).click();
@@ -790,17 +820,26 @@ async function main() {
     await sleep(600);
     const area = await pane(shell).locator(".xterm-screen").boundingBox();
     let onLink = false;
+    let at = 0;
     for (let y = 8; y < 160 && !onLink; y += 8) {
       await page.mouse.move(area.x + 60, area.y + y);
       await page.mouse.move(area.x + 66, area.y + y);
       await sleep(80);
       await page.mouse.click(area.x + 66, area.y + y, { button: "right" });
       await sleep(120);
-      onLink = (await menu.getByRole("menuitem", { name: "링크 복사" }).count()) > 0;
-      if (!onLink) await page.keyboard.press("Escape");
+      onLink = (await menu.getByRole("menuitem", { name: "주소 복사" }).count()) > 0;
+      if (onLink) at = area.y + y;
+      await page.keyboard.press("Escape");
     }
     ok("a link has its own menu", onLink);
-    if (onLink) await pick("링크 복사");
+    if (onLink) {
+      await page.mouse.move(area.x + 60, at);
+      await page.mouse.move(area.x + 66, at);
+      await sleep(200);
+      await page.mouse.click(area.x + 66, at);
+      ok("pressing a link asks what to do", await until(async () => (await menu.getByRole("menuitem", { name: "브라우저에서 열기" }).count()) > 0, 3));
+      await pick("주소 복사");
+    }
     ok("copies the link", await until(() => ps("Get-Clipboard").includes("https://example.com/link"), 4), ps("Get-Clipboard"));
 
     await tab("탐색");
@@ -935,6 +974,38 @@ async function main() {
     await typeIn(id, "echo STILL-HERE");
     ok("the shell goes on", await until(async () => (await screen(id)).split("STILL-HERE").length > 2, 10), await screen(id));
   });
+
+  await step("move a new quick question", async () => {
+    for (const [cli, label] of [["claude", "Claude"], ["codex", "Codex"], ["copilot", "Copilot"], ["omp", "omp"]]) {
+      const known = new Set((await sessions()).map((s) => s.session_id));
+      const fresh = async () => (await sessions()).find((s) => s.command === cli && !known.has(s.session_id));
+      await side().getByRole("button", { name: new RegExp(`^${label}.*에게 바로 질문$`, "i") }).click();
+      const quick = (await until(fresh, 15))?.session_id;
+      if (!quick) return ok(`${cli} opens without a project`, false);
+      known.add(quick);
+      await until(async () => /idle|done/.test(await status(quick)), 40);
+      await pane(quick).getByRole("button", { name: "프로젝트로 옮기기" }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.getByRole("radio", { name: /^데모 앱/ }).click();
+      const go = dialog.getByRole("button", { name: "옮기기", exact: true });
+      ok(`new ${cli} moves without a warning`, await until(() => go.isEnabled(), 8), await dialog.innerText());
+      if (cli === "claude") await picture("move new");
+      if (!(await go.count())) {
+        await escape();
+        continue;
+      }
+      await go.click();
+      const moved = await until(fresh, 20);
+      ok(`new ${cli} opens in the project`, moved && moved.cwd === PROJECT, moved);
+      if (!moved) continue;
+      const n = models().length;
+      const box = pane(moved.session_id).getByRole("textbox", { name: "지시 입력" });
+      ok(`new ${cli} is a chat there`, await until(() => box.isVisible(), 40), await screen(moved.session_id));
+      await box.fill(`first in chat ${cli}`);
+      await box.press("Enter");
+      ok(`new ${cli} takes its first message from the chat`, await until(() => models().slice(n).includes(`first in chat ${cli}`), 40), await screen(moved.session_id));
+    }
+  }, true);
 
   await step("move a quick question to a project", async () => {
     for (const [cli, label] of [["claude", "Claude"], ["codex", "Codex"], ["copilot", "Copilot"], ["omp", "omp"]]) {

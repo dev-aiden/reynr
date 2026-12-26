@@ -70,6 +70,7 @@ function Menu({ menu }: { menu: OpenMenu }) {
           e.preventDefault();
         }}
       >
+        {menu.title && <p className="reynr-menu-title" title={menu.title}>{menu.title}</p>}
         {menu.entries.map((entry, i) =>
           entry === "line" ? (
             <div key={i} role="separator" className="reynr-menu-line" />

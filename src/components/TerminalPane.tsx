@@ -6,10 +6,12 @@ import { SearchAddon } from "@xterm/addon-search";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { openMenu, type MenuEntry } from "../lib/contextMenu";
+import { openPlaceMenu, pathLinks, placeMenu, urlMenu, type OpenFile } from "../lib/places";
 import { matchShortcut, showChord } from "../lib/shortcuts";
 import { attachColorNotice } from "../lib/colorNotice";
 import { attachEnterKeys } from "../lib/enterKeys";
 import { attachHangulInput } from "../lib/hangulInput";
+import { attachPasswordHint } from "../lib/passwordHint";
 import { terminalTheme, type PaletteId } from "../lib/themes";
 import { insertText, markEntered, registerTerminal, replyCli } from "../lib/terminalText";
 import { assumeSent, outputMeansWork } from "../lib/workGuess";
@@ -25,7 +27,6 @@ import {
   onPtyOutput,
   onPtyStatus,
   onPtyUrl,
-  openExternalUrl,
   readClipboardText,
   resizeSession,
   spawnSession,
@@ -59,6 +60,8 @@ export interface TerminalPaneProps {
   onStatusChange?: (update: StatusUpdate) => void;
   onUrlDetected?: (url: string) => void;
   onExit?: (code: number | null) => void;
+  /** Opens a file of the project that was pressed in the terminal. */
+  onOpenFile?: OpenFile;
   /** Rows of the right-click menu below those of the terminal itself. */
   menu?: () => MenuEntry[];
 }
@@ -100,6 +103,7 @@ export function TerminalPane({
   onStatusChange,
   onUrlDetected,
   onExit,
+  onOpenFile,
   menu,
 }: TerminalPaneProps) {
   // Only what it is started with matters here. What runs later must not start it again.
@@ -125,11 +129,15 @@ export function TerminalPane({
   onStatusRef.current = onStatusChange;
   onUrlRef.current = onUrlDetected;
   onExitRef.current = onExit;
+  const onOpenFileRef = useRef(onOpenFile);
+  onOpenFileRef.current = onOpenFile;
   const langRef = useRef(lang);
   langRef.current = lang;
 
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
+  /** Where Korean letters are going into a password, below the cursor. */
+  const [koreanAt, setKoreanAt] = useState<{ y: number } | null>(null);
   const [exitedCode, setExitedCode] = useState<number | null | undefined>(undefined);
 
   useEffect(() => {
@@ -151,7 +159,7 @@ export function TerminalPane({
       // 글자 뒤에 주소를 숨긴 링크(OSC 8). 정하지 않으면 xterm이 확인 창을 띄우고 window.open을 쓰는데, Tauri에서는 열리지 않는다.
       // 보이는 글자와 주소가 다를 수 있어 마우스를 올리면 실제 주소를 보여 준다. http와 https가 아닌 주소는 xterm이 걸러 낸다.
       linkHandler: {
-        activate: (_event, uri) => void openExternalUrl(uri),
+        activate: (e, uri) => openPlaceMenu(e, uri, urlMenu(langRef.current, uri)),
         hover: (_event, uri) => {
           container.title = uri;
           linkRef.current = uri;
@@ -165,7 +173,7 @@ export function TerminalPane({
 
     const fitAddon = new FitAddon();
     const searchAddon = new SearchAddon();
-    const webLinksAddon = new WebLinksAddon((_event, uri) => void openExternalUrl(uri), {
+    const webLinksAddon = new WebLinksAddon((e, uri) => openPlaceMenu(e, uri, urlMenu(langRef.current, uri)), {
       hover: (_event, uri) => {
         linkRef.current = uri;
       },
@@ -178,6 +186,11 @@ export function TerminalPane({
     term.loadAddon(searchAddon);
     term.loadAddon(webLinksAddon);
     term.open(container);
+    const paths = term.registerLinkProvider(
+      pathLinks(term, cwd, (e, found, line) =>
+        openPlaceMenu(e, found.path, placeMenu(langRef.current, found, line, (path, at) => onOpenFileRef.current?.(path, at)))
+      )
+    );
 
     // customGlyphs(블록 문자 ▛▜▝▘ 를 칸에 꽉 채워 그리기)는 DOM 렌더러에서는 동작하지 않는다.
     // WebGL 렌더러를 써야 Claude 마스코트 같은 블록 아트가 틈 없이 그려진다.
@@ -198,6 +211,7 @@ export function TerminalPane({
     const mac = isMacOS();
     const windows = isWindows();
     const hangul = attachHangulInput(term, container);
+    const passwordHint = attachPasswordHint(term, setKoreanAt);
     const isClaude = () => replyCli(runsNowRef.current) === "claude";
     // What it asked the terminal when it started may be too far back to be read again.
     const askedBefore = () => reattached && isClaude();
@@ -505,10 +519,12 @@ export function TerminalPane({
       resizeObserver.disconnect();
       unregister();
       hangul.dispose();
+      passwordHint.dispose();
       enterKeys.dispose();
       colorNotice.dispose();
       colorNoticeRef.current = null;
       dataDisposable.dispose();
+      paths.dispose();
       unlistenOutput?.();
       unlistenStatus?.();
       unlistenUrl?.();
@@ -605,8 +621,7 @@ export function TerminalPane({
     openMenu(e, [
       ...(link
         ? ([
-            { label: tr(lang, "링크 열기", "Open link"), onSelect: () => void openExternalUrl(link) },
-            { label: tr(lang, "링크 복사", "Copy link"), onSelect: () => void navigator.clipboard.writeText(link) },
+            ...urlMenu(lang, link),
             "line",
           ] satisfies MenuEntry[])
         : []),
@@ -704,7 +719,20 @@ export function TerminalPane({
         onMouseDownCapture={(e) => isMenuClick(e) && e.stopPropagation()}
         onContextMenuCapture={openTerminalMenu}
       >
-        <div ref={containerRef} className="flex-1 min-h-0 min-w-0 overflow-hidden" />
+        <div className="relative flex-1 min-h-0 min-w-0 flex flex-col">
+          <div ref={containerRef} className="flex-1 min-h-0 min-w-0 overflow-hidden" />
+          {koreanAt && (
+            <p
+              role="status"
+              className="reynr-popover absolute z-10 left-0 max-w-full px-3 py-2 text-xs text-zinc-200 pointer-events-none"
+              style={koreanAt.y > 0.8 ? { bottom: `calc(${(1 - koreanAt.y) * 100}% + 2.2em)` } : { top: `calc(${koreanAt.y * 100}% + 4px)` }}
+            >
+              {isWindows()
+                ? tr(lang, "한글로 입력되고 있습니다. 지우고 영문으로 바꿔 다시 입력하세요.", "You are typing Korean letters. Erase them, switch to English and type again.")
+                : tr(lang, "한글로 입력되고 있습니다. Ctrl+U로 지우고 영문으로 바꿔 다시 입력하세요.", "You are typing Korean letters. Clear them with Ctrl+U, switch to English and type again.")}
+            </p>
+          )}
+        </div>
       </div>
 
       {exitedCode !== undefined && (

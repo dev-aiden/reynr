@@ -28,6 +28,7 @@ const MAX_BASE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_EXPANDED_FILES: usize = 200;
 const MAX_UNTRACKED_COUNT_BYTES: u64 = 256_000;
 const MAX_STATUS_FILES: usize = 300;
+const LARGE_FILE_BYTES: u64 = 20 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChangedFile {
@@ -42,6 +43,16 @@ pub struct GitStatusSummary {
     pub is_repo: bool,
     pub branch: Option<String>,
     pub files: Vec<ChangedFile>,
+    /// Changed files big enough to make every record noticeably larger.
+    pub large: Vec<LargeFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LargeFile {
+    pub path: String,
+    pub bytes: u64,
+    /// Only a file that Git does not follow yet can be left out with `.gitignore`.
+    pub untracked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -162,6 +173,7 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
             is_repo: false,
             branch: None,
             files: Vec::new(),
+            large: Vec::new(),
         });
     }
 
@@ -181,6 +193,7 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
     let status_out = run_git(dir, &["status", "--porcelain", "-z", "--no-renames", "--", "."])?;
 
     let mut files = Vec::new();
+    let mut large = Vec::new();
     if status_out.status.success() {
         for entry in nul_fields(&status_out.stdout) {
             let (Some(code), Some(full_path)) = (entry.get(..2), entry.get(3..)) else {
@@ -202,9 +215,13 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
 
             for path in paths {
                 let (mut additions, deletions) = numstat.get(&path).copied().unwrap_or((0, 0));
+                let full = dir.join(&path);
+                let meta = fs::symlink_metadata(&full).ok().filter(|m| m.is_file());
+                if let Some(bytes) = meta.as_ref().map(|m| m.len()).filter(|b| *b >= LARGE_FILE_BYTES) {
+                    large.push(LargeFile { path: path.clone(), bytes, untracked: raw_code == "??" });
+                }
                 if raw_code == "??" && additions == 0 {
-                    let full = dir.join(&path);
-                    if let Ok(meta) = fs::metadata(&full) {
+                    if let Some(meta) = &meta {
                         if meta.is_file() && meta.len() <= MAX_UNTRACKED_COUNT_BYTES {
                             if let Ok(content) = fs::read_to_string(&full) {
                                 additions = content.lines().count();
@@ -230,6 +247,7 @@ fn git_status_sync(project_dir: String) -> Result<GitStatusSummary, String> {
         is_repo: true,
         branch,
         files,
+        large,
     })
 }
 
@@ -488,6 +506,46 @@ fn git_init_repo_sync(project_dir: String) -> Result<(), String> {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
     }
     Ok(())
+}
+
+/// Add one file to the `.gitignore` of the project folder. Only ever adds a line.
+fn git_ignore_file_sync(project_dir: String, file_path: String) -> Result<(), String> {
+    let dir = Path::new(&project_dir);
+    if file_path.contains(['\n', '\r']) || file_path.split(['/', '\\']).any(|p| p == "..") {
+        return Err("reynr:ignore-failed".into());
+    }
+    let tracked = run_git(dir, &["--literal-pathspecs", "ls-files", "--error-unmatch", "--", &file_path])?;
+    if tracked.status.success() {
+        return Err("reynr:ignore-tracked".into());
+    }
+    let mut line = String::from("/");
+    for c in file_path.chars() {
+        if matches!(c, '\\' | '*' | '?' | '[' | ']' | ' ') {
+            line.push('\\');
+        }
+        line.push(c);
+    }
+    let file = dir.join(".gitignore");
+    let before = match fs::read(&file) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("reynr:ignore-failed: {e}")),
+    };
+    let end = if before.windows(2).any(|w| w == b"\r\n") { "\r\n" } else { "\n" };
+    let gap = if before.is_empty() || before.ends_with(b"\n") { "" } else { end };
+    fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&file)
+        .and_then(|mut f| f.write_all(format!("{gap}{line}{end}").as_bytes()))
+        .map_err(|e| format!("reynr:ignore-failed: {e}"))
+}
+
+#[tauri::command]
+pub async fn git_ignore_file(project_dir: String, file_path: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || git_ignore_file_sync(project_dir, file_path))
+        .await
+        .map_err(|e| format!("Task join error: {e}"))?
 }
 
 /// Write the current working tree as a Git tree without touching the user's index.
@@ -1305,6 +1363,32 @@ mod tests {
     fn committed(dir: &Path) -> Vec<String> {
         let out = run_git(dir, &["show", "--name-only", "--format=", "-z", "HEAD"]).unwrap();
         nul_fields(&out.stdout)
+    }
+
+    #[test]
+    fn finds_large_files_and_leaves_them_out_when_asked() {
+        let (dir, path) = commit_repo();
+        let sized = |name: &str, bytes| fs::File::create(dir.join(name)).unwrap().set_len(bytes).unwrap();
+        let new = "한글 폴더/큰 [파일]*.bin".replace('*', if cfg!(windows) { "" } else { "*" });
+        sized(&new, LARGE_FILE_BYTES);
+        sized("a.txt", LARGE_FILE_BYTES + 1);
+        sized("small.bin", LARGE_FILE_BYTES - 1);
+        let mut large = git_status_sync(path.clone()).unwrap().large;
+        large.sort_by(|a, b| a.path.cmp(&b.path));
+        let of = |name: &str, bytes, untracked| LargeFile { path: name.into(), bytes, untracked };
+        assert_eq!(large, [of("a.txt", LARGE_FILE_BYTES + 1, false), of(&new, LARGE_FILE_BYTES, true)]);
+
+        // The user's lines stay, also when the last one has no line break.
+        fs::write(dir.join(".gitignore"), "x\r\ny").unwrap();
+        git_ignore_file_sync(path.clone(), new.clone()).unwrap();
+        let text = fs::read_to_string(dir.join(".gitignore")).unwrap();
+        assert!(text.starts_with("x\r\ny\r\n/") && text.ends_with("\r\n"), "{text:?}");
+        let left = git_status_sync(path.clone()).unwrap();
+        assert!(left.large.iter().all(|f| f.path == "a.txt"), "{:?}", left.large);
+        assert!(left.files.iter().any(|f| f.path == "small.bin"));
+        assert_eq!(git_ignore_file_sync(path.clone(), "a.txt".into()), Err("reynr:ignore-tracked".into()));
+        assert!(git_ignore_file_sync(path, "../x".into()).is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

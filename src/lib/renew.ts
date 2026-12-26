@@ -1,6 +1,6 @@
 import { resumeArgs, type TerminalSession } from "./sessions";
 import { movedConversation } from "./knownConversations";
-import { readReplies } from "./tauri";
+import { readReplies, type Replies } from "./tauri";
 import { replyCli, terminalText } from "./terminalText";
 
 const UUID_AT_END = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -44,13 +44,22 @@ export function movedArgs(command: string | undefined, conversation: string | un
   }
 }
 
-/** The conversation each agent shows now. One that can't be told for sure is left out. */
+/** Claude Code tells which conversation it is in. One without a question has no turns and no file. */
+export const isEmpty = (r: Replies): boolean => r.turns.length === 0 && !r.more;
+
+/** The conversation an agent shows now, `"none"` when nothing was asked yet, or null when it can't be told. */
+export async function shownConversation(s: TerminalSession): Promise<string | null> {
+  const cli = replyCli(s.command);
+  const replies = cli && (await readReplies(s.id, cli, s.cwd, terminalText(s.id), movedConversation(s.id), false).catch(() => null));
+  return replies ? (isEmpty(replies) ? "none" : replies.id) : null;
+}
+
+/** The same for several. One that can't be told for sure is left out. */
 export async function shownConversations(sessions: TerminalSession[]): Promise<Map<string, string>> {
   const found = await Promise.all(
     sessions.map(async (s) => {
-      const cli = replyCli(s.command);
-      const replies = cli && (await readReplies(s.id, cli, s.cwd, terminalText(s.id), movedConversation(s.id), false).catch(() => null));
-      return [s.id, replies ? replies.id : null] as const;
+      const id = await shownConversation(s);
+      return [s.id, id === "none" ? null : id] as const;
     })
   );
   const ids = found.map(([, id]) => id);

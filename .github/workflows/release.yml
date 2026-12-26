@@ -25,6 +25,7 @@ jobs:
     outputs:
       published: ${{ steps.release.outputs.published }}
       signed: ${{ steps.apple.outputs.signed }}
+      updates: ${{ steps.updates.outputs.updates }}
       notes: ${{ steps.notes.outputs.notes }}
     steps:
       - uses: actions/checkout@v4
@@ -87,6 +88,22 @@ jobs:
             echo "signed=true" >> "$GITHUB_OUTPUT"
           else
             echo "::error::Missing Apple secrets: ${missing[*]}"
+            exit 1
+          fi
+
+      # The app only takes updates signed with the key whose public half is in tauri.conf.json.
+      - id: updates
+        env:
+          PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          pubkey=$(jq -r '.plugins.updater.pubkey // ""' src-tauri/tauri.conf.json)
+          if [ -z "$pubkey" ]; then
+            echo "updates=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::No update key yet, so the app will open the download page instead of updating itself."
+          elif [ -n "$PRIVATE_KEY" ]; then
+            echo "updates=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::The app expects signed updates, but TAURI_SIGNING_PRIVATE_KEY is missing."
             exit 1
           fi
 
@@ -167,7 +184,11 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
+          includeUpdaterJson: ${{ needs.check.outputs.updates == 'true' }}
+          updaterJsonPreferNsis: true
           tagName: ${{ inputs.tag || github.ref_name }}
           releaseName: "Reynr ${{ inputs.tag || github.ref_name }}"
           releaseBody: |
@@ -180,7 +201,7 @@ jobs:
             ${{ needs.check.outputs.signed == 'true' && '> Note: The macOS app is signed and notarised. Windows builds are not signed yet; choose **More info → Run anyway**.' || '> Note: Beta builds are not code-signed yet. On macOS, run `xattr -cr /Applications/Reynr.app` once after installing (via Homebrew or `.dmg`); on Windows choose **More info → Run anyway**.' }}
           releaseDraft: true
           prerelease: false
-          args: ${{ matrix.args }}
+          args: ${{ matrix.args }} ${{ needs.check.outputs.updates == 'true' && '--config src-tauri/tauri.updates.json' || '' }}
 
       # Asks macOS itself. When this fails, do not publish the draft.
       - name: Check that macOS accepts the app

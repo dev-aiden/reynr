@@ -482,9 +482,72 @@ pub async fn search_project_text(
         .map_err(|e| format!("Task join error: {e}"))?
 }
 
+/// A path named in an answer or in the terminal that is on the disk.
+#[derive(Debug, Serialize, PartialEq)]
+pub struct FoundPlace {
+    path: String,
+    /// From the project folder, with "/", when it is in there.
+    inside: Option<String>,
+    is_dir: bool,
+}
+
+fn find_place(dir: &Path, name: &str) -> Option<FoundPlace> {
+    // Asking for "\\server\\file" would contact that server.
+    if name.starts_with("\\") || name.starts_with("//") || name.contains('\0') {
+        return None;
+    }
+    let path = match name.strip_prefix("~/").or_else(|| name.strip_prefix("~\\")) {
+        Some(rest) => crate::launch::home()?.join(rest),
+        None => dir.join(name),
+    };
+    // Without "." and "..", and without following links.
+    let mut clean = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                clean.pop();
+            }
+            other => clean.push(other),
+        }
+    }
+    let is_dir = fs::metadata(&clean).ok()?.is_dir();
+    let inside = clean
+        .strip_prefix(dir)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/"));
+    Some(FoundPlace { path: clean.to_string_lossy().into_owned(), inside, is_dir })
+}
+
+#[tauri::command]
+pub async fn find_places(dir: String, paths: Vec<String>) -> Result<Vec<Option<FoundPlace>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        paths.iter().map(|p| find_place(Path::new(&dir), p)).collect()
+    })
+    .await
+    .map_err(|e| format!("Task join error: {e}"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_only_places_that_exist() {
+        let dir = std::env::temp_dir().join(format!("reynr-places-{}", std::process::id()));
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(dir.join("src/한글 파일.ts"), "").unwrap();
+        let file = find_place(&dir, "./src/../src/한글 파일.ts").unwrap();
+        assert_eq!((file.inside.as_deref(), file.is_dir), (Some("src/한글 파일.ts"), false));
+        assert_eq!(find_place(&dir, &file.path), Some(file));
+        assert!(find_place(&dir, "src").unwrap().is_dir);
+        assert_eq!(find_place(&dir, "..").unwrap().inside, None);
+        assert_eq!(find_place(&dir, "feat/v1"), None);
+        assert_eq!(find_place(&dir, "//server/share"), None);
+        assert_eq!(find_place(&dir, "\\server\\share"), None);
+        fs::remove_dir_all(dir).unwrap();
+    }
     use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]

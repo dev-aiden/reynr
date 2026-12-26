@@ -62,6 +62,7 @@ export interface SettingsModalProps {
   onRoles: (roles: Role[] | null) => void;
   onShutdownDaemon: () => void;
   onRenew: () => void;
+  onReport: () => void;
   onClose: () => void;
 }
 
@@ -81,6 +82,7 @@ export function SettingsModal({
   onRoles,
   onShutdownDaemon,
   onRenew,
+  onReport,
   onClose,
 }: SettingsModalProps) {
   const open = tab !== null;
@@ -415,6 +417,18 @@ export function SettingsModal({
                   className="w-4 h-4 accent-blue-500 shrink-0"
                 />
               </label>
+
+              <div className="pt-3 border-t border-hairline flex items-center justify-between gap-3">
+                <div>
+                  <div className="font-medium text-zinc-200">{isKo ? "문제 알리기" : "Report a problem"}</div>
+                  <div className="mt-0.5 text-xs text-zinc-400">
+                    {isKo ? "버전과 최근 오류를 보고 복사합니다. 저절로 보내지 않습니다." : "See and copy the version and recent errors. Nothing is sent by itself."}
+                  </div>
+                </div>
+                <button type="button" onClick={onReport} className="reynr-btn-soft shrink-0">
+                  {isKo ? "내용 보기" : "Show"}
+                </button>
+              </div>
 
               {/* Background Daemon Session Management */}
               <div className="pt-3 border-t border-hairline space-y-2">

@@ -1,12 +1,15 @@
-import { createContext, lazy, memo, Suspense, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, lazy, memo, Suspense, useCallback, useContext, useEffect, useMemo, useState, type MouseEvent, type ReactNode } from "react";
 import { LanguageDescription } from "@codemirror/language";
 import { languages } from "@codemirror/language-data";
 import { classHighlighter, highlightCode } from "@lezer/highlight";
-import { lexer, type Token, type Tokens } from "marked";
+import type { Token, Tokens } from "marked";
 import { LineIcon, type LineIconName } from "./Icons";
 import { tr } from "../lib/i18n";
+import { readMarkdown, withLooks, withoutGroups } from "../lib/markdown";
+import { drawnFrom } from "../lib/copyText";
 import type { UiLanguage } from "../lib/settings";
-import { openExternalUrl } from "../lib/tauri";
+import { lookUp, namedIn, openPlaceMenu, placeMenu, readPlace, urlMenu, type OpenFile } from "../lib/places";
+import type { FoundPlace } from "../lib/tauri";
 
 const Diagram = lazy(() => import("./Diagram"));
 
@@ -61,13 +64,17 @@ function CodeBlock({ code, info, lang }: { code: string; info: string; lang: UiL
     };
   }, [code, info]);
   return (
-    <figure className="reynr-code">
+    <figure className="reynr-code" data-info={info}>
       <figcaption>
         <span>{info || tr(lang, "텍스트", "text")}</span>
         <CopyButton text={code} lang={lang} />
       </figcaption>
       <pre>
-        <code>{colored ?? code}</code>
+        {/* As high as its lines even while the colored text takes the place of the plain one. WebKit
+            would scroll the chat up for that moment. The line height is that of .reynr-code pre. */}
+        <code className="block" style={{ minHeight: `${code.split("\n").length * 1.7}em` }}>
+          {colored ?? code}
+        </code>
       </pre>
     </figure>
   );
@@ -91,8 +98,74 @@ export interface DocumentFiles {
 }
 const Files = createContext<DocumentFiles | null>(null);
 
+/** Where the paths named in a text start from, and how its files open. */
+export interface NamedPlaces {
+  dir: string;
+  open: OpenFile;
+}
+const Around = createContext<{ lang: UiLanguage; places: NamedPlaces | null }>({ lang: "en", places: null });
+
+/** A path that can be pressed once it is known to exist. It takes the same room before and after. */
+function Place({ path, line, children }: { path: string; line?: number; children: ReactNode }) {
+  const { lang, places } = useContext(Around);
+  const [found, setFound] = useState<FoundPlace | null>(null);
+  const dir = places?.dir;
+  useEffect(() => {
+    let stale = false;
+    setFound(null);
+    if (dir !== undefined) void lookUp(dir, path).then((f) => !stale && setFound(f));
+    return () => {
+      stale = true;
+    };
+  }, [dir, path]);
+  if (!found || !places) return children;
+  return (
+    <a
+      href="#"
+      role="button"
+      aria-haspopup="menu"
+      className="reynr-place"
+      draggable={false}
+      onClick={(e) => {
+        e.preventDefault();
+        openPlaceMenu(pressed(e), found.path, placeMenu(lang, found, line, places.open));
+      }}
+    >
+      {children}
+    </a>
+  );
+}
+
+/** Pressed with the keyboard there is no place of the mouse. */
+function pressed(e: MouseEvent<HTMLElement>): { clientX: number; clientY: number } {
+  if (e.clientX || e.clientY) return e;
+  const box = e.currentTarget.getBoundingClientRect();
+  return { clientX: box.left, clientY: box.bottom - 6 };
+}
+
+function InlineCode({ text }: { text: string }) {
+  const { places } = useContext(Around);
+  const place = places && readPlace(text);
+  const code = <code>{text}</code>;
+  return place ? <Place {...place}>{code}</Place> : code;
+}
+
+function PlainText({ text }: { text: string }) {
+  const { places } = useContext(Around);
+  const named = places ? namedIn(text) : [];
+  if (named.length === 0) return text;
+  const parts: ReactNode[] = [];
+  let end = 0;
+  for (const n of named) {
+    parts.push(text.slice(end, n.start), <Place key={n.start} path={n.path} line={n.line}>{text.slice(n.start, n.end)}</Place>);
+    end = n.end;
+  }
+  return <>{parts}{text.slice(end)}</>;
+}
+
 function LinkOrImage({ image, href, children }: { image: boolean; href: string; children: ReactNode }) {
   const files = useContext(Files);
+  const { lang, places } = useContext(Around);
   const remote = /^https?:\/\//i.test(href);
   const [picture, setPicture] = useState<string | null>(null);
   useEffect(() => {
@@ -105,21 +178,32 @@ function LinkOrImage({ image, href, children }: { image: boolean; href: string; 
   }, [image, remote, href, files]);
   if (picture) return <img src={picture} alt={typeof children === "string" ? children : ""} />;
   // Remote pictures are not loaded: opening an answer must not contact other servers.
-  const go = remote ? () => void openExternalUrl(href) : image ? null : files?.open(href);
-  if (!go) return <span title={href}>{children}</span>;
+  const go = remote ? (e: MouseEvent<HTMLElement>) => openPlaceMenu(pressed(e), href, urlMenu(lang, href)) : image ? null : files?.open(href);
+  const place = !go && !image && places ? readPlace(decoded(href)) : null;
+  if (place) return <span title={href}><Place {...place}>{children}</Place></span>;
+  if (!go) return <span title={href} data-image={image || undefined}>{children}</span>;
   return (
     <a
       href={href}
       title={href}
+      data-image={image || undefined}
       onClick={(e) => {
         e.preventDefault();
-        go();
+        go(e);
       }}
     >
       {children}
     </a>
   );
 }
+
+const decoded = (href: string) => {
+  try {
+    return decodeURIComponent(href);
+  } catch {
+    return href;
+  }
+};
 
 const ENTITIES: Record<string, string> = {
   "&amp;": "&",
@@ -141,7 +225,7 @@ const ALERTS: Record<string, { ko: string; en: string; tone: string; icon: LineI
 };
 
 function inline(tokens: Token[] | undefined, lead = false): ReactNode[] {
-  return (tokens ?? []).map((token, i) => {
+  return withLooks(tokens ?? []).map((token, i) => {
     switch (token.type) {
       case "strong": {
         // "**결론:** …" opens a paragraph like a small title.
@@ -157,9 +241,13 @@ function inline(tokens: Token[] | undefined, lead = false): ReactNode[] {
       case "del":
         return <del key={i}>{inline(token.tokens)}</del>;
       case "codespan":
-        return <code key={i}>{token.text}</code>;
+        return <InlineCode key={i} text={token.text} />;
       case "br":
         return <br key={i} />;
+      case "look": {
+        const Tag = token.look;
+        return <Tag key={i}>{inline(token.tokens)}</Tag>;
+      }
       case "image":
       case "link": {
         const href = String(token.href ?? "");
@@ -173,12 +261,12 @@ function inline(tokens: Token[] | undefined, lead = false): ReactNode[] {
         return "tokens" in token && token.tokens ? (
           <span key={i}>{inline(token.tokens, lead && i === 0)}</span>
         ) : (
-          plain(token.text)
+          <PlainText key={i} text={plain(token.text)} />
         );
       case "escape":
         return token.text;
       default:
-        // HTML is shown as written, never run.
+        // Other HTML is shown as written, never run.
         return token.raw;
     }
   });
@@ -225,12 +313,12 @@ function Blocks({ tokens, lang }: { tokens: Token[]; lang: UiLanguage }) {
           );
         }
         return (
-          <aside key={i} className="reynr-alert" data-tone={kind.tone}>
+          <aside key={i} className="reynr-alert" data-tone={kind.tone} data-kind={ALERT_RE.exec(quote.text)?.[1].toUpperCase()}>
             <p className="reynr-alert-title">
               <LineIcon name={kind.icon} />
               {tr(lang, kind.ko, kind.en)}
             </p>
-            <Blocks tokens={lexer(quote.text.replace(ALERT_RE, ""))} lang={lang} />
+            <Blocks tokens={readMarkdown(quote.text.replace(ALERT_RE, ""))} lang={lang} />
           </aside>
         );
       }
@@ -262,6 +350,10 @@ function Blocks({ tokens, lang }: { tokens: Token[]; lang: UiLanguage }) {
       case "text":
         // The line of a list item without blank lines around it.
         return <span key={i}>{inline((token as Tokens.Text).tokens ?? [token], true)}</span>;
+      case "html": {
+        const inside = withoutGroups(token.raw);
+        return inside ? <Blocks key={i} tokens={inside} lang={lang} /> : <p key={i}>{token.raw.trim()}</p>;
+      }
       default:
         return <p key={i}>{token.raw.trim()}</p>;
     }
@@ -273,16 +365,24 @@ export const Markdown = memo(function Markdown({
   text,
   lang,
   files = null,
+  places = null,
 }: {
   text: string;
   lang: UiLanguage;
   files?: DocumentFiles | null;
+  places?: NamedPlaces | null;
 }) {
+  const around = useMemo(() => ({ lang, places }), [lang, places]);
+  const source = useCallback((page: HTMLDivElement | null) => {
+    if (page) drawnFrom(page, text);
+  }, [text]);
   return (
     <Files.Provider value={files}>
-      <div className="reynr-prose">
-        <Blocks tokens={lexer(text)} lang={lang} />
-      </div>
+      <Around.Provider value={around}>
+        <div ref={source} className="reynr-prose">
+          <Blocks tokens={readMarkdown(text)} lang={lang} />
+        </div>
+      </Around.Provider>
     </Files.Provider>
   );
 });
